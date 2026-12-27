@@ -1598,7 +1598,12 @@ impl TodoApp {
                                     ui.add_space(4.0);
                                     ui.horizontal(|ui| {
                                         ui.spacing_mut().item_spacing.x = 6.0;
-                                        if ui.selectable_label(self.show_about, "About").clicked() { self.show_about = !self.show_about; }
+                                        let about = ui.selectable_label(self.show_about, "About");
+                                        if about.clicked() {
+                                            self.show_about = !self.show_about;
+                                            // bring the About text into view as it opens
+                                            if self.show_about { about.scroll_to_me(Some(egui::Align::TOP)); }
+                                        }
                                         if ui.button("Feedback").clicked() {
                                             open_url(&format!("{FEEDBACK_URL}?title=Feedback&body=My+Todo+Widget+v{VERSION}%0A%0A"));
                                         }
