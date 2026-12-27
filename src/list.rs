@@ -77,14 +77,22 @@ impl TodoApp {
             if dragging { ui.set_opacity(base_op * 0.4); }
             let glow = ui.painter().add(egui::Shape::Noop);
             let (check, size) = if depth == 0 { (20.0, 14.0) } else { (16.0, 13.0) };
+            // the row's height is fixed up front, so check, text and arrow share one centre line
+            let count_w = if n.subs.is_empty() { 0.0 } else {
+                arrow_width(n.subs.iter().filter(|c| c.done).count(), n.subs.len()) + 8.0
+            };
+            let right = 14.0 + 18.0 + 8.0 + count_w
+                + if n.timer.is_some() { 60.0 } else { 26.0 } + 26.0; // 26 = the + button
+            let text_w = (ui.available_width() - if depth > 0 { inset } else { 0.0 } - check - 8.0 - right).max(36.0);
+            let text_h = ui.painter().layout(n.text.clone(), egui::FontId::proportional(size), pal.ink, text_w).size().y;
+            let row_h = text_h.max(20.0);
             let row = ui.push_id(id, |ui| {
                 ui.horizontal(|ui| {
+                    ui.set_min_height(row_h);
                     ui.spacing_mut().item_spacing.x = 8.0;
                     if depth > 0 { ui.add_space(inset); }
                     if round_check(ui, accent, done_t, pal, check).clicked() { d.acts.push(Act::Check(id)); }
-                    let right = 14.0 + 18.0 + 8.0 + if n.subs.is_empty() { 26.0 } else { 40.0 }
-                        + if n.timer.is_some() { 60.0 } else { 26.0 };
-                    let avail = (ui.available_width() - right).max(36.0);
+                    let avail = text_w;
                     ui.scope(|ui| {
                         ui.set_max_width(avail);
                         ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
@@ -109,10 +117,12 @@ impl TodoApp {
                         if !n.subs.is_empty() {
                             let counts = (n.subs.iter().filter(|c| c.done).count(), n.subs.len());
                             if arrow_button(ui, accent, pal, open_t, Some(counts)).clicked() { d.acts.push(Act::Open(id)); }
-                        } else if depth + 1 < model::MAX_DEPTH && plus_button(ui, accent, pal, row_hv).clicked() {
-                            d.acts.push(Act::AddSub(id));
                         }
                         if timer_button(ui, n.timer.as_ref(), row_hv, d).clicked() { d.acts.push(Act::Panel(id)); }
+                        // add a subtask: on every row, with or without subtasks already
+                        if depth + 1 < model::MAX_DEPTH && plus_button(ui, accent, pal, row_hv).clicked() {
+                            d.acts.push(Act::AddSub(id));
+                        }
                     });
                 })
                 .response
@@ -153,7 +163,8 @@ impl TodoApp {
                     child.set_opacity(op);
                 }
                 self.draw_list(&mut child, ctx, &n.subs, depth + 1, d);
-                if depth + 1 < model::MAX_DEPTH {
+                // the "Add subtask" line exists only while there are subtasks (or one is being typed)
+                if depth + 1 < model::MAX_DEPTH && (!n.subs.is_empty() || self.adding_sub == Some(id)) {
                     child.push_id(("add", id), |ui| {
                         ui.horizontal(|ui| {
                             ui.add_space(indent(depth + 1));
@@ -206,7 +217,7 @@ impl TodoApp {
                         arrow(ui.painter(), Pos2::new(dir.rect.left() + 9.0, dir.rect.center().y), self.timer_down, ui.visuals().text_color());
                         if dir.clicked() { self.timer_down = !self.timer_down; }
                         if self.timer_down {
-                            if ui.small_button(if self.timer_hm { "hh:mm" } else { "mm:ss" }).clicked() { self.timer_hm = !self.timer_hm; }
+                            if ui.small_button(if self.timer_hm { "hr:min" } else { "min:sec" }).clicked() { self.timer_hm = !self.timer_hm; }
                             ui.add(egui::TextEdit::singleline(&mut self.timer_buf).desired_width(48.0));
                         }
                         if ui.small_button("Start").clicked() {
@@ -220,7 +231,7 @@ impl TodoApp {
                     if self.timer_down {
                         ui.horizontal_wrapped(|ui| {
                             for m in [5u64, 15, 25, 50] {
-                                if ui.small_button(format!("{m}:00")).clicked() { d.acts.push(Act::Start(id, Timer::new(true, m * 60, d.now_ms))); }
+                                if ui.small_button(format!("{m} min")).clicked() { d.acts.push(Act::Start(id, Timer::new(true, m * 60, d.now_ms))); }
                             }
                         });
                     }
@@ -258,6 +269,7 @@ impl TodoApp {
             }
             Act::Remove(id) => {
                 if let Some(n) = model::remove(&mut self.cfg.tasks, id) {
+                    model::close_empty(&mut self.cfg.tasks); // last subtask removed: fold the parent away
                     let mut gone = vec![];
                     model::ids(&n, &mut gone);
                     self.cfg.hidden.retain(|x| !gone.contains(x));

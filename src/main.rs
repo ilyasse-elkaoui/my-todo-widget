@@ -9,6 +9,7 @@ use std::time::Duration;
 
 mod list;
 mod model;
+mod polish;
 mod win;
 use list::Draw;
 use model::{Node, Timer};
@@ -92,7 +93,8 @@ struct Config {
     slide: bool,
     compat: bool,           // opaque window, no transparency
     timer_marks_done: bool,
-    timer_sound: bool,
+    update_seen: Option<String>,  // newest release found
+    update_later: Option<String>, // release whose notice was postponed
     next_id: u64,
     hidden: Vec<u64>, // ids of tasks / subtasks whose text is hidden (visual privacy only)
 }
@@ -103,7 +105,7 @@ fn default_margin() -> f32 { 12.0 }
 
 impl Default for Config {
     fn default() -> Self {
-        Self { pos_x: default_pos_x(), pos_y: default_pos_y(), margin: default_margin(), alpha: 235, shortcut: "Ctrl+Shift+T".into(), autostart: true, accent: 0, bg_mode: 0, bg_color: [255, 255, 255], tasks: vec![], schema_version: SCHEMA, width: DEF_W, slide: true, compat: false, timer_marks_done: false, timer_sound: true, next_id: 1, hidden: vec![] }
+        Self { pos_x: default_pos_x(), pos_y: default_pos_y(), margin: default_margin(), alpha: 235, shortcut: "Ctrl+Shift+T".into(), autostart: true, accent: 0, bg_mode: 0, bg_color: [255, 255, 255], tasks: vec![], schema_version: SCHEMA, width: DEF_W, slide: true, compat: false, timer_marks_done: false, update_seen: None, update_later: None, next_id: 1, hidden: vec![] }
     }
 }
 
@@ -387,6 +389,7 @@ struct Shared {
     show: bool,   // the exe was started a second time: show the widget
     due: bool,    // a countdown ended
     hk_ok: bool,  // a delayed shortcut registration succeeded
+    latest: Option<String>, // newest release reported by the update check
 }
 
 /// Raises a flag and shows the window. A hidden window is not repainted, so showing cannot be left to the UI.
@@ -699,9 +702,14 @@ fn x_button(ui: &mut egui::Ui, pal: Pal, size: f32) -> egui::Response {
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
+fn arrow_width(done: usize, total: usize) -> f32 {
+    22.0 + 6.0 * format!("{done}/{total}").len() as f32
+}
+
 /// Subtle chevron (down = collapsed, up = expanded) with a tiny "done/total" when subtasks exist.
 fn arrow_button(ui: &mut egui::Ui, accent: Color32, pal: Pal, open_t: f32, counts: Option<(usize, usize)>) -> egui::Response {
-    let w = if counts.is_some() { 32.0 } else { 18.0 };
+    // wide enough for "0/15" (or "12/120") beside the chevron
+    let w = counts.map_or(18.0, |(d, t)| arrow_width(d, t));
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 18.0), Sense::click());
     let hv = ui.ctx().animate_bool_with_time(resp.id.with("hv"), resp.hovered(), 0.12);
     let col = mix(pal.muted, accent, hv.max(open_t * 0.6));
@@ -717,7 +725,7 @@ fn arrow_button(ui: &mut egui::Ui, accent: Color32, pal: Pal, open_t: f32, count
     p.line_segment([a, b], st);
     p.line_segment([b, d], st);
     if let Some((done, total)) = counts {
-        p.text(Pos2::new(rect.left() + 2.0, rect.center().y), egui::Align2::LEFT_CENTER,
+        p.text(Pos2::new(rect.right() - 18.0, rect.center().y), egui::Align2::RIGHT_CENTER,
                format!("{done}/{total}"), egui::FontId::proportional(10.0), col);
     }
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -960,6 +968,10 @@ struct TodoApp {
     sent_n: u32,                 // frames since it was requested
     sa_want: f32,                // task list height wanted on the previous frame (the list is sized by this, not by the window)
     sa_want_cfg: bool,           // show_settings state that sa_want was measured in
+    banner_open: bool,           // update notice reopened from its icon
+    set_t: f32,                  // Settings transition, 0 = closed
+    list_h: f32,                 // task list height while Settings is closed
+    set_pinned: bool,            // the margin slider moved the window away from the pointer
     release_drag: bool,          // Windows swallows the button release after a window move
     set_prev: bool,              // the settings panel was open on the previous frame
     share_until: f64,            // "Download link copied!" is shown until this time
@@ -1024,7 +1036,9 @@ enum Rec { Nothing, Cancel, Problem(String), Got(Combo) }
 
 impl TodoApp {
     fn new(cc: &eframe::CreationContext<'_>, cfg: Config, start_hidden: bool) -> Self {
-        Self::with_ctx(&cc.egui_ctx, cfg, start_hidden)
+        let app = Self::with_ctx(&cc.egui_ctx, cfg, start_hidden);
+        polish::start_update_check(app.shared.clone(), cc.egui_ctx.clone()); // not started by tests
+        app
     }
 
     fn with_ctx(egui_ctx: &egui::Context, mut cfg: Config, start_hidden: bool) -> Self {
@@ -1067,7 +1081,7 @@ impl TodoApp {
         let alarm = Alarm::start(shared.clone(), egui_ctx.clone());
         let width_edit = cfg.width;
         Self {
-            release_drag: false, alarm, timer_edit: None, timer_buf: "25:00".into(), timer_down: true, timer_hm: false, timer_error: None, pulse_until: 0.0,
+            banner_open: false, set_t: 0.0, list_h: 0.0, set_pinned: false, release_drag: false, alarm, timer_edit: None, timer_buf: "25:00".into(), timer_down: true, timer_hm: false, timer_error: None, pulse_until: 0.0,
             slide_p: if start_hidden { 0.0 } else { 1.0 }, sliding: false, clip_last: (-1, -1, -1, win::Area::default()), width_edit, notice: None,
             cfg, shared, new_task: String::new(), show_settings: false, recording: false, rec_error: None,
             visible: !start_hidden, applied_visible: None, needs_save,
@@ -1287,6 +1301,11 @@ impl TodoApp {
         if show_now { self.visible = true; }
         if toggled && !self.recording { self.visible = !self.visible; }
         if hk_ok { self.hk_error = None; }
+        let latest = self.shared.lock().ok().and_then(|mut s| s.latest.take());
+        if latest.is_some() && latest != self.cfg.update_seen {
+            self.cfg.update_seen = latest;
+            self.needs_save = true;
+        }
 
         // countdowns that ended (also while the PC was off or asleep)
         let now_ms = model::now_ms();
@@ -1303,7 +1322,6 @@ impl TodoApp {
             self.visible = true; // shown without taking keyboard focus
             self.pulse_until = now + 10.0;
             self.needs_save = true;
-            if self.cfg.timer_sound { win::beep(); }
         } else if due {
             ctx.request_repaint();
         }
@@ -1373,7 +1391,9 @@ impl TodoApp {
         // (kept open only while recording a shortcut, typing in a focused field, or choosing a picture)
         let hovered = self.visible && ctx.input(|i| i.pointer.hover_pos()).is_some();
         let typing = ctx.wants_keyboard_input() && ctx.input(|i| i.focused);
-        if self.show_settings && !hovered && !self.recording && !typing && !picking {
+        let pressed = ctx.input(|i| i.pointer.any_down());
+        if hovered && !pressed { self.set_pinned = false; }
+        if self.show_settings && !hovered && !pressed && !self.set_pinned && !self.recording && !typing && !picking {
             self.show_settings = false;
         }
         if !self.show_settings { self.uninstall_step = 0; self.set_prev = false; }
@@ -1431,9 +1451,12 @@ impl TodoApp {
                         let opening_settings = self.show_settings && !self.set_prev; // first frame after it was opened
                         self.set_prev = self.show_settings;
                         if opening_settings { self.set_bar_off = None; }
-                        if self.show_settings {
-                            ui.add_space(24.0);
-                            egui::Frame::none().fill(pal.field).rounding(10.0).inner_margin(10.0).show(ui, |ui| {
+                        self.set_t = ctx.animate_bool_with_time(egui::Id::new("set_t"), self.show_settings, 0.16);
+                        let set_t = self.set_t;
+                        // the panel follows the card's transparency, so the slider shows its effect at once
+                        let field = if self.cfg.compat { pal.field } else { pal.field.gamma_multiply(self.cfg.alpha as f32 / 255.0) };
+                        polish::reveal(ui, set_t, |ui| {
+                            egui::Frame::none().fill(field).rounding(10.0).inner_margin(10.0).show(ui, |ui| {
                                 ui.set_min_width(ui.available_width());
                                 let mut sa = egui::ScrollArea::vertical()
                                     .id_salt("settings_scroll")
@@ -1453,14 +1476,19 @@ impl TodoApp {
                                     ui.add_space(4.0);
                                     ui.label(egui::RichText::new("Width").size(12.0).color(pal.muted));
                                     let wr = ui.add(egui::Slider::new(&mut self.width_edit, MIN_W..=MAX_W).step_by(10.0).suffix(" px"));
-                                    // applied on release, so the slider does not move under the pointer
-                                    if wr.drag_stopped() || (wr.changed() && !wr.dragged()) {
+                                    if wr.changed() {
                                         self.cfg.width = self.width_edit;
                                         self.needs_save = true;
                                     }
                                     ui.add_space(4.0);
-                                    ui.label(egui::RichText::new("Screen edge margin").size(12.0).color(pal.muted));
+                                    ui.label(egui::RichText::new("Top margin").size(12.0).color(pal.muted));
                                     if ui.add(egui::Slider::new(&mut self.cfg.margin, 0.0..=80.0).suffix(" px")).changed() {
+                                        self.cfg.pos_y = work.top() + self.cfg.margin;
+                                        let to = Pos2::new(self.cfg.pos_x, self.cfg.pos_y);
+                                        ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(to));
+                                        self.last_pos = to;
+                                        self.grace = now + 0.3;
+                                        self.set_pinned = true;
                                         self.needs_save = true;
                                     }
                                     ui.add_space(4.0);
@@ -1562,7 +1590,6 @@ impl TodoApp {
                                     if !self.cfg.compat && win::remote_session() {
                                         ui.label(egui::RichText::new("Remote desktop detected: compatibility mode is recommended.").size(11.0).color(accent));
                                     }
-                                    if ui.checkbox(&mut self.cfg.timer_sound, "Sound when a countdown ends").changed() { self.needs_save = true; }
                                     if ui.checkbox(&mut self.cfg.timer_marks_done, "Mark task done when countdown ends").changed() { self.needs_save = true; }
 
                                     // ---- about / feedback / quit / uninstall / share ----
@@ -1627,8 +1654,9 @@ impl TodoApp {
                                 self.set_bar_off = left_bar(ui, &sout, "set_bar", 3.0, accent, pal);
                             });
                             ui.add_space(8.0);
-                        }
+                        });
 
+                        self.update_banner(ui, accent, pal);
                         if let Some(note) = self.notice.clone() {
                             let r = ui.add(egui::Label::new(egui::RichText::new(format!("{note}  (click to dismiss)")).size(11.0).color(accent)).sense(Sense::click()));
                             if r.clicked() { self.notice = None; }
@@ -1636,7 +1664,12 @@ impl TodoApp {
 
                         // ---- tasks (start right at the top) ----
                         // as tall as the work area allows; beyond that it scrolls
-                        let cap = if self.show_settings { 140.0 } else { (mon_y - 2.0 * self.cfg.margin - self.chrome_h).max(120.0) };
+                        let mut cap = (mon_y - 2.0 * self.cfg.margin - self.chrome_h).max(120.0);
+                        if set_t > 0.0 {
+                            let from = self.list_h.clamp(140.0, cap.max(140.0));
+                            cap = from + (140.0 - from) * set_t;
+                        }
+                        let moving = set_t > 0.0 && set_t < 1.0;
                         // the "new task" input row sits below the tasks: it only counts towards the height while it is open
                         let show_input = self.adding_task || (self.cfg.tasks.is_empty() && !self.add_dismissed);
                         let add_t = ctx.animate_bool_with_time(egui::Id::new("add_t"), show_input, 0.16);
@@ -1651,7 +1684,7 @@ impl TodoApp {
                         // The list is sized by the height it wants (measured last frame), NOT by the window: the window
                         // is already at its final size while subtasks animate, and would otherwise reveal the hidden
                         // "Add task" row below the list during the animation and drop it again at the end.
-                        let lim = if show_input { cap } else if self.sa_want >= 1.0 && self.sa_want_cfg == self.show_settings { cap.min(self.sa_want) } else { cap };
+                        let lim = if show_input || moving { cap } else if self.sa_want >= 1.0 && self.sa_want_cfg == self.show_settings { cap.min(self.sa_want) } else { cap };
                         let mut sa = egui::ScrollArea::vertical()
                             .id_salt("task_list")
                             .max_height(lim)
@@ -1708,6 +1741,7 @@ impl TodoApp {
                         view_h = target.min(cap);
                         if (self.sa_want - view_h).abs() > 0.5 { ctx.request_repaint(); }
                         self.sa_want = view_h;
+                        if set_t <= 0.0 { self.list_h = view_h; }
                         self.sa_want_cfg = self.show_settings;
                         // the scrollbar only exists when the content really exceeds the screen
                         self.task_bar_off = if target > cap + 1.0 { left_bar(ui, &out, "task_bar", 7.0, accent, pal) } else { None };
@@ -1721,7 +1755,7 @@ impl TodoApp {
                 // exactly what was painted this frame, so the clip never cuts a half-updated card
                 self.card_h = fr.response.rect.height();
                 self.want_h = self.card_h;
-                if !self.show_settings && sa_h > 0.0 { self.chrome_h = chrome; }
+                if self.set_t <= 0.0 && sa_h > 0.0 { self.chrome_h = chrome; }
                 self.measured = true;
                 if use_img {
                     if let Some(t) = &self.bg_tex {
@@ -1732,8 +1766,13 @@ impl TodoApp {
                 }
 
                 // settings icon: top-right corner, only while hovering
+                let gear = Pos2::new(panel.left() + width - 28.0 - 18.0 * self.set_t, panel.top() + 6.0 + 8.0 * self.set_t);
+                if self.set_t <= 0.0 {
+                    let under = Rect::from_min_size(Pos2::new(panel.left() + width - 26.0, panel.top() + 30.0), Vec2::splat(16.0));
+                    self.update_icon(ui, under, accent);
+                }
                 if hovered || self.show_settings {
-                    let r = Rect::from_min_size(Pos2::new(panel.left() + width - 28.0, panel.top() + 6.0), Vec2::splat(22.0));
+                    let r = Rect::from_min_size(gear, Vec2::splat(22.0));
                     if gear_at(ui, r, self.show_settings, accent, pal).clicked() {
                         self.show_settings = !self.show_settings;
                         if !self.show_settings && self.recording {
@@ -1884,7 +1923,7 @@ impl TodoApp {
         if !self.ready && self.frames > 60 { self.ready = true; }
         if !self.ready || self.frames < 20 { ctx.request_repaint(); }
 
-        if self.needs_save {
+        if self.needs_save && !ctx.input(|i| i.pointer.any_down()) {
             save_config(&self.cfg);
             self.needs_save = false;
         }

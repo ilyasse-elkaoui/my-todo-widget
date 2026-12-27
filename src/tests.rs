@@ -239,7 +239,6 @@ impl H {
         let mut cfg = Config::default();
         cfg.tasks = tasks;
         cfg.next_id = 1000;
-        cfg.timer_sound = false;
         let app = TodoApp::with_ctx(&ctx, cfg, hidden);
         let mut h = H { ctx, app, t: 0.0, size: Vec2::new(DEF_W, 40.0), pos: Pos2::ZERO, texts: vec![] };
         h.run(90);
@@ -338,4 +337,35 @@ fn window_move_releases_the_pointer_once() {
     raw.events.clear();
     eframe::App::raw_input_hook(&mut h.app, &h.ctx, &mut raw);
     assert!(raw.events.is_empty());
+}
+
+#[test]
+fn versions_and_readable_times() {
+    assert!(polish::is_newer("v3.10.0", "3.9.2"));
+    assert!(!polish::is_newer("v3.1.0", "3.1.0"));
+    assert!(!polish::is_newer("nonsense", "3.1.0"));
+    assert_eq!(model::fmt_secs(330), "5m 30s");
+    assert_eq!(model::fmt_secs(5100), "1h 25m");
+}
+
+#[test]
+fn later_is_remembered_but_the_update_stays_pending() {
+    let mut c = Config::default();
+    c.update_seen = Some("v99.0.0".into());
+    c.update_later = c.update_seen.clone();
+    let back = parse_config(&serde_json::to_string(&c).unwrap()).unwrap();
+    assert_eq!(back.update_later, back.update_seen);
+    assert!(polish::is_newer(back.update_seen.as_deref().unwrap(), VERSION));
+}
+
+#[test]
+fn removing_the_last_subtask_folds_the_parent() {
+    let mut h = H::new(vec![node(1, vec![node(2, vec![])])], false);
+    h.app.apply(Act::Open(1), 0);
+    h.run(30);
+    h.app.apply(Act::Remove(2), 0);
+    h.run(30);
+    assert!(!h.app.cfg.tasks[0].open);
+    assert!(!h.texts.iter().any(|(t, _)| t == "Add subtask"));
+    h.assert_fits();
 }

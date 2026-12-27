@@ -3,7 +3,7 @@
 ; Output: dist\my-todo-widget-setup-<version>.exe
 
 #define MyAppName "My Todo Widget"
-#define MyAppVersion "3.0.0"
+#define MyAppVersion "3.1.0"
 #define MyAppExe "my-todo-widget.exe"
 
 [Setup]

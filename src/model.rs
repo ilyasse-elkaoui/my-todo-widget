@@ -28,6 +28,12 @@ pub fn sync(v: &mut [Node]) {
         }
     }
 }
+/// Folds every node that has no subtasks.
+pub fn close_empty(v: &mut [Node]) {
+    for n in v.iter_mut() {
+        if n.subs.is_empty() { n.open = false; } else { close_empty(&mut n.subs); }
+    }
+}
 pub fn set_all(n: &mut Node, done: bool) {
     n.done = done;
     for c in n.subs.iter_mut() { set_all(c, done); }
@@ -171,5 +177,11 @@ pub fn parse_duration(s: &str, hm: bool) -> Result<u64, &'static str> {
     if secs == 0 { Err("Enter a time above zero.") } else { Ok(secs) }
 }
 pub fn fmt_secs(s: u64) -> String {
-    if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{:02}:{:02}", s / 60, s % 60) }
+    if s >= 3600 {
+        format!("{}h {:02}m", s / 3600, s / 60 % 60)
+    } else if s >= 60 {
+        format!("{}m {:02}s", s / 60, s % 60)
+    } else {
+        format!("{s}s")
+    }
 }

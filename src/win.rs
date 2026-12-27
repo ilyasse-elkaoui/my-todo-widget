@@ -1,4 +1,4 @@
-//! Small hand-written Win32 layer: show / hide, position, work area, rounded clipping, autostart, sound.
+//! Small hand-written Win32 layer: show / hide, position, work area, rounded clipping, autostart.
 //! Without a window (tests, other systems) every call does nothing.
 
 #[repr(C)]
@@ -29,7 +29,6 @@ mod imp {
         fn SetWindowRgn(h: isize, rgn: isize, redraw: i32) -> i32;
         fn SystemParametersInfoW(action: u32, p: u32, out: *mut i32, ini: u32) -> i32;
         fn GetSystemMetrics(i: i32) -> i32;
-        fn MessageBeep(kind: u32) -> i32;
         fn GetAsyncKeyState(vk: i32) -> i16;
     }
     #[link(name = "gdi32")]
@@ -105,7 +104,6 @@ mod imp {
         on != 0
     }
     pub fn remote_session() -> bool { unsafe { GetSystemMetrics(0x1000) != 0 } }
-    pub fn beep() { unsafe { MessageBeep(0x40); } }
     /// Is the primary mouse button physically held? (Also true during a Windows window move.)
     pub fn button_down() -> bool {
         unsafe { GetAsyncKeyState(if GetSystemMetrics(23) != 0 { 2 } else { 1 }) < 0 }
@@ -137,7 +135,6 @@ mod imp {
     pub fn clip(_w: i32, _h: i32, _d: i32, _limit: Area) {}
     pub fn animations_enabled() -> bool { true }
     pub fn remote_session() -> bool { false }
-    pub fn beep() {}
     pub fn button_down() -> bool { false }
     pub fn set_autostart(_on: bool) {}
 }
