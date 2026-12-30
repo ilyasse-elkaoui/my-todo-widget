@@ -1,4 +1,5 @@
-<img width="230" height="127" alt="image" src="https://github.com/user-attachments/assets/4e84f8f6-2f6d-44ec-a59c-8d686dbc3e82" />
+<img width="238" height="129" alt="image" src="https://github.com/user-attachments/assets/2d62fb2b-3030-4e61-9c3e-21782f46904f" />
+
 
 
 # My Todo Widget
