@@ -1,3 +1,6 @@
+<img width="230" height="127" alt="image" src="https://github.com/user-attachments/assets/4e84f8f6-2f6d-44ec-a59c-8d686dbc3e82" />
+
+
 # My Todo Widget
 
 <p align="center"><img src="logo.png" width="120" alt="My Todo Widget logo"></p>
